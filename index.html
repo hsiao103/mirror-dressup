@@ -100,7 +100,10 @@ const OUTFITS = [
     {id:'hat',   label:'頭巾帽', t:'head', part:'yel_hat', ax:.45, ay:.74, arcW:.80, fit:1.25, lift:.34, on:true},
    ]},
 ];
-const TORSO_EXT = 0.13;   // 上衣肩線比關節點向外多出的比例（以肩寬計）
+const TORSO_EXT = 0.13;   // 上衣肩線比關節點向外多出的比例（以肩寬計，用來決定衣服比例與袖子大小）
+// 衣服寬度：只把上衣、背心往左右加寬、肩線往上提，長度與袖子比例不變
+const SLEEVE_OVERLAP = 0.07;   // 袖子上下兩段在手肘處重疊的長度（以袖長計）
+const FIT_W = { std:{ext:0.13, lift:0}, wide:{ext:0.24, lift:0.05}, xwide:{ext:0.34, lift:0.08} };
 
 /* ================= 效能檔 ================= */
 const TIERS = {
@@ -108,9 +111,9 @@ const TIERS = {
   std:{label:'標準', cap:960,  model:'lite', detHz:60, renderHz:60, hands:false},
   high:{label:'高畫質',cap:1280, model:'full', detHz:60, renderHz:60, hands:true},
 };
-const S = { mode:'raise', tier:'auto', lower:'auto', hud:true, skel:false, demoBody:'half', demoMove:'natural' };
+const S = { mode:'raise', tier:'auto', lower:'auto', fitW:'wide', hud:true, skel:false, demoBody:'half', demoMove:'natural' };
 try{ Object.assign(S, JSON.parse(localStorage.getItem('swap-mirror')||'{}')); }catch(e){}
-const saveS=()=>{ try{ localStorage.setItem('swap-mirror',JSON.stringify({mode:S.mode,tier:S.tier,lower:S.lower,hud:S.hud})) }catch(e){} };
+const saveS=()=>{ try{ localStorage.setItem('swap-mirror',JSON.stringify({mode:S.mode,tier:S.tier,lower:S.lower,fitW:S.fitW,hud:S.hud})) }catch(e){} };
 
 /* ================= 基本工具 ================= */
 const $=s=>document.querySelector(s);
@@ -180,6 +183,8 @@ function buildPanel(){
      '單手舉高：舉右手＝下一套、舉左手＝上一套、雙手舉高＝穿／脫。比數字會另外載入手部模型。')+
    grp('效能檔','tier',[['auto','自動'],['eco','省電'],['std','標準'],['high','高畫質']],
      '省電：輕量模型、每秒約 15 次偵測、低解析度。高畫質：完整模型＋手部輪廓，較耗電。自動會在偵測太慢時自己降到省電。')+
+   grp('衣服寬度','fitW',[['std','原本'],['wide','加寬'],['xwide','特寬']],
+     '肩膀或身體兩側露出自己的衣服時，選寬一點。只改左右寬度和肩線高度，不改衣長。')+
    grp('下半身（裙／褲）','lower',[['auto','自動偵測'],['half','只顯示上半身'],['full','強制全身']],
      '自動：髖部與膝蓋進入畫面才繪製並載入裙／褲，沒入鏡就完全不畫，省下運算與記憶體。')+
    `<h3>目前這套的配件（點一下開關）</h3><div class="row">${o.layers.map((l,i)=>`<button class="opt ${l.on?'on':''}" data-layer="${i}">${l.label}</button>`).join('')}</div>`+
@@ -416,25 +421,52 @@ function drawTorso(c,rig){
   const st=rig.sd*(1+2*TORSO_EXT)/((c.sr[0]-c.sl[0])*m.w), Vn=(c.hc[1]-c.sl[1])*m.h*st;
   const L=clamp(rig.Lbody*1.04,.92*Vn,1.3*Vn);
   const sv=norm(sub(rig.sr,rig.sl));
-  const dl=sub(rig.sl,mul(sv,rig.sd*TORSO_EXT)), dr=add(rig.sr,mul(sv,rig.sd*TORSO_EXT));
+  const fw=FIT_W[S.fitW]||FIT_W.wide, up=mul(rig.axis,-rig.sd*fw.lift);
+  const dl=add(sub(rig.sl,mul(sv,rig.sd*fw.ext)),up), dr=add(add(rig.sr,mul(sv,rig.sd*fw.ext)),up);
   const dh=add(rig.M,mul(rig.axis,L));
   if(triTransform(V(c.sl[0]*m.w,c.sl[1]*m.h),V(c.sr[0]*m.w,c.sr[1]*m.h),V(c.hc[0]*m.w,c.hc[1]*m.h),dl,dr,dh)) ctx.drawImage(img,0,0,m.w,m.h);
 }
 function armPts(a,rig){
   const S0=a.sh, ax=rig.axis, sd=rig.sd;
-  const El=a.el.v>.4?a.el:add(S0,mul(ax,.85*sd));
-  const Wr=a.wr.v>.35?a.wr:add(El,mul(ax,.75*sd));
+  // 手舉高時手肘常接近畫面邊緣、可信度變低：位置合理就照用，不再一律改成往下垂
+  const vis=(p,t)=>p&&p.v>t, near=(p,o,lo,hi)=>{const d=len(sub(p,o));return d>lo*sd&&d<hi*sd;};
+  const elOK=vis(a.el,.4)||(vis(a.el,.1)&&near(a.el,S0,.35,1.6));
+  const wrOK=vis(a.wr,.35)||(vis(a.wr,.1)&&near(a.wr,elOK?a.el:S0,.3,elOK?1.5:2.8));
+  let El;
+  if(elOK) El=a.el;
+  else if(wrOK) El=lerp(S0,a.wr,.5);            // 看得到手腕：手肘放在肩與腕中間
+  else El=add(S0,mul(ax,.85*sd));               // 都看不到：自然下垂
+  const Wr=wrOK?a.wr:add(El,mul(elOK?norm(sub(El,S0)):ax,.75*sd));   // 看不到手腕：順著上臂方向延伸
   return {S0,El,Wr};
 }
 function drawSleeve(part,arm,reach,rig,st){
   const img=getImg(part); if(!img) return; const m=META[part];
   const {S0,El,Wr}=armPts(arm,rig);
-  const T=reach<=1?lerp(S0,El,reach):lerp(El,Wr,reach-1);
-  const sh=V(m.sh[0]*m.w,m.sh[1]*m.h), cu=V(m.cu[0]*m.w,m.cu[1]*m.h), sv=sub(cu,sh), tv=sub(T,S0);
-  const s=clamp(len(tv)/len(sv),.65*st,1.5*st), a=Math.atan2(tv.y,tv.x)-Math.atan2(sv.y,sv.x);
-  const co=Math.cos(a)*s, si=Math.sin(a)*s;
-  ctx.setTransform(co,si,-si,co,S0.x-(co*sh.x-si*sh.y),S0.y-(si*sh.x+co*sh.y));
-  ctx.drawImage(img,0,0,m.w,m.h);
+  const sh=V(m.sh[0]*m.w,m.sh[1]*m.h), cu=V(m.cu[0]*m.w,m.cu[1]*m.h), sv=sub(cu,sh), Ls=len(sv), u=mul(sv,1/Ls);
+  if(reach<=1){   // 袖子在手肘以上就結束：整片跟著上臂
+    const T=lerp(S0,El,reach), tv=sub(T,S0);
+    const s=clamp(len(tv)/Ls,.65*st,1.5*st), a=Math.atan2(tv.y,tv.x)-Math.atan2(sv.y,sv.x);
+    const co=Math.cos(a)*s, si=Math.sin(a)*s;
+    ctx.setTransform(co,si,-si,co,S0.x-(co*sh.x-si*sh.y),S0.y-(si*sh.x+co*sh.y));
+    ctx.drawImage(img,0,0,m.w,m.h); return;
+  }
+  // 分成上臂（肩→肘）與前臂（肘→袖口）兩段，各自跟著骨段旋轉、伸縮；接縫處重疊避免裂開
+  const f=1/reach, eI=add(sh,mul(sv,f)), T=lerp(El,Wr,reach-1);
+  const cut=f*Ls, ov=SLEEVE_OVERLAP*Ls, big=Ls*4, n=V(-u.y,u.x), B=Math.max(m.w,m.h)*3;
+  const seg=(a0,a1,b0,b1,lo,hi)=>{
+    const iv=sub(a1,a0), tv=sub(b1,b0), li=len(iv); if(li<1) return;
+    const s=clamp(len(tv)/li,.55*st,1.7*st), an=Math.atan2(tv.y,tv.x)-Math.atan2(iv.y,iv.x);
+    const co=Math.cos(an)*s, si=Math.sin(an)*s;
+    ctx.save();
+    ctx.setTransform(co,si,-si,co,b0.x-(co*a0.x-si*a0.y),b0.y-(si*a0.x+co*a0.y));
+    const p0=add(sh,mul(u,lo)), p1=add(sh,mul(u,hi));
+    ctx.beginPath();
+    ctx.moveTo(p0.x+n.x*B,p0.y+n.y*B); ctx.lineTo(p1.x+n.x*B,p1.y+n.y*B);
+    ctx.lineTo(p1.x-n.x*B,p1.y-n.y*B); ctx.lineTo(p0.x-n.x*B,p0.y-n.y*B); ctx.closePath(); ctx.clip();
+    ctx.drawImage(img,0,0,m.w,m.h); ctx.restore();
+  };
+  seg(eI,cu,El,T,cut-ov,big);     // 前臂先畫
+  seg(sh,eI,S0,El,-big,cut+ov);   // 上臂蓋在上面，接縫看起來像手肘
 }
 function drawHead(c,rig){
   const img=getImg(c.part); if(!img) return; const m=META[c.part], h=rig.head;
