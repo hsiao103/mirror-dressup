@@ -68,7 +68,7 @@ const OUTFITS = [
     {id:'apron', label:'圍裙', t:'bottom', part:'pink_apron', ax:.5, ay:.02, k:1.0, on:false},
     {id:'torso', label:'上衣', t:'torso',  part:'pink_torso', sl:[.06,.20], sr:[.94,.20], hc:[.5,.97], on:true},
     {id:'belt',  label:'腰帶', t:'belt',   part:'pink_belt',  ax:.5, ay:.10, k:.92, on:true},
-    {id:'sleeves',label:'袖子',t:'sleeves',L:'pink_sleeveL', R:'pink_sleeveR', reach:1.75, on:true},
+    {id:'sleeves',label:'袖子',t:'sleeves',L:'pink_sleeveL', R:'pink_sleeveR', reach:1.95, on:true},
     {id:'flower',label:'髮花', t:'flower', part:'pink_flower', size:.46, lift:.38, on:true},
    ]},
  { id:'blue', name:'藍灰', dot:'#6b7fa8',
@@ -77,7 +77,7 @@ const OUTFITS = [
     {id:'pants', label:'燈籠褲', t:'bottom', part:'blue_pants', ax:.5, ay:.02, k:1.12, on:true},
     {id:'torso', label:'上衣', t:'torso',  part:'blue_torso', sl:[.10,.16], sr:[.90,.16], hc:[.5,.97], on:true},
     {id:'belt',  label:'腰帶', t:'belt',   part:'blue_belt',  ax:.5, ay:.09, k:.95, on:true},
-    {id:'sleeves',label:'袖子',t:'sleeves',L:'blue_sleeveL', R:'blue_sleeveR', reach:1.75, on:true},
+    {id:'sleeves',label:'袖子',t:'sleeves',L:'blue_sleeveL', R:'blue_sleeveR', reach:1.95, on:true},
     {id:'hat',   label:'頭巾', t:'head',   part:'blue_hat', ax:.58, ay:.58, arcW:.90, fit:1.28, lift:.34, on:true},
    ]},
  { id:'yel', name:'黃褐', dot:'#c98a2b',
@@ -373,11 +373,24 @@ function paintMannequin(c,d){
 
 /* ================= 幾何：由關鍵點算出身體參考 ================= */
 const LI={sh:11,el:13,wr:15,pn:17,ix:19,hip:23,kn:25,ear:7}, RI={sh:12,el:14,wr:16,pn:18,ix:20,hip:24,kn:26,ear:8};
+const REST={neck:null};   // 手放下時量到的「嘴到肩線」距離（以肩寬計）
 function computeRig(D){
   const A=D[11].x<=D[12].x?LI:RI, B=A===LI?RI:LI;   // A=畫面左側、B=畫面右側
-  const sl=D[A.sh], sr=D[B.sh], sd=dist(sl,sr);
+  let sl=D[A.sh], sr=D[B.sh]; const sd=dist(sl,sr);
   if(sd<cw*.05||Math.min(sl.v,sr.v)<.4) return null;
-  const M=mid(sl,sr), shVec=norm(sub(sr,sl)), down=V(-shVec.y,shVec.x);
+  let M=mid(sl,sr); const shVec=norm(sub(sr,sl)), down=V(-shVec.y,shVec.x);
+  // 舉手時肩膀會聳起、點位往上跑，衣身跟著被撐高。記住手放下時「嘴到肩線」的距離，
+  // 舉手時肩線不高於這個位置（只往下修，不往上推）。
+  const Mm0=mid(D[9],D[10]), mouthOK=D[9].v>.5&&D[10].v>.5;
+  const armUp=[D[A.el],D[B.el],D[A.wr],D[B.wr]].some(p=>p.v>.3&&(p.x-M.x)*down.x+(p.y-M.y)*down.y < -.15*sd);
+  if(mouthOK){
+    const neck=((M.x-Mm0.x)*down.x+(M.y-Mm0.y)*down.y)/sd;
+    if(!armUp){ if(neck>.1&&neck<1.5) REST.neck=REST.neck==null?neck:REST.neck*.9+neck*.1; }
+    else if(REST.neck!=null&&neck<REST.neck){
+      const k=(REST.neck-neck)*sd, dv=mul(down,k);
+      sl=add(sl,dv); sr=add(sr,dv); M=add(M,dv);
+    }
+  }
   const hl=D[A.hip], hr=D[B.hip];
   let H, axis, hipsGood=false;
   if(hl.v>.5&&hr.v>.5){ const h=mid(hl,hr), L=dist(h,M); if(L>.9*sd&&L<2.3*sd){H=h;axis=norm(sub(h,M));hipsGood=true;} }
@@ -436,7 +449,11 @@ function armPts(a,rig){
   if(elOK) El=a.el;
   else if(wrOK) El=lerp(S0,a.wr,.5);            // 看得到手腕：手肘放在肩與腕中間
   else El=add(S0,mul(ax,.85*sd));               // 都看不到：自然下垂
-  const Wr=wrOK?a.wr:add(El,mul(elOK?norm(sub(El,S0)):ax,.75*sd));   // 看不到手腕：順著上臂方向延伸
+  const up=len(sub(El,S0)), udir=up>1?mul(sub(El,S0),1/up):ax;
+  let Wr=wrOK?a.wr:add(El,mul(udir,Math.max(up,.7*sd)*.95));   // 看不到手腕：順著上臂方向、用上臂長推估
+  // 手舉過頭時手腕常跑出畫面、點位縮到手肘附近：前臂太短就順著原方向拉長到合理長度
+  const fv=sub(Wr,El), fl=len(fv), minF=Math.max(up,.6*sd)*.75;
+  if(fl<minF) Wr=add(El,mul(fl>1?mul(fv,1/fl):udir,Math.max(up,.7*sd)*.95));
   return {S0,El,Wr};
 }
 function drawSleeve(part,arm,reach,rig,st){
@@ -455,7 +472,7 @@ function drawSleeve(part,arm,reach,rig,st){
   const cut=f*Ls, ov=SLEEVE_OVERLAP*Ls, big=Ls*4, n=V(-u.y,u.x), B=Math.max(m.w,m.h)*3;
   const seg=(a0,a1,b0,b1,lo,hi)=>{
     const iv=sub(a1,a0), tv=sub(b1,b0), li=len(iv); if(li<1) return;
-    const s=clamp(len(tv)/li,.55*st,1.7*st), an=Math.atan2(tv.y,tv.x)-Math.atan2(iv.y,iv.x);
+    const s=clamp(len(tv)/li,.55*st,2.1*st), an=Math.atan2(tv.y,tv.x)-Math.atan2(iv.y,iv.x);
     const co=Math.cos(an)*s, si=Math.sin(an)*s;
     ctx.save();
     ctx.setTransform(co,si,-si,co,b0.x-(co*a0.x-si*a0.y),b0.y-(si*a0.x+co*a0.y));
